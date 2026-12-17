@@ -5,7 +5,7 @@ import {
   addDoc,
   setDoc,
   getDoc,
-  onSnapshot,
+  getDocs,
   runTransaction,
 } from "./firebase.js";
 
@@ -212,7 +212,6 @@ function getUpcoming(items) {
         return dt >= now;
       }
 
-      // Last-resort fallback by date only.
       const parsedDate = parseDateParts(item?.date);
       if (!parsedDate) {
         return false;
@@ -260,7 +259,6 @@ async function getStoredPrivateContact(classId, seatIndex, studentName, pin) {
     return primarySnap.data().contactMethod || "";
   }
 
-  // Fallback: contact was stored while on waitlist
   const waitlistId = buildPrivateContactDocId(classId, "waitlist", pin);
   const waitlistSnap = await getDoc(doc(db, "privateContacts", waitlistId));
   if (waitlistSnap.exists()) {
@@ -518,58 +516,65 @@ function render() {
 
 async function loadClassRules() {
   try {
-    onSnapshot(doc(db, "siteInfo", "classRules"), (snap) => {
-      const content = snap.exists() ? snap.data().content : "";
-      const updatedAt = snap.exists() ? snap.data().updatedAt : null;
+    const snap = await getDoc(doc(db, "siteInfo", "classRules"));
+    const content = snap.exists() ? snap.data().content : "";
+    const updatedAt = snap.exists() ? snap.data().updatedAt : null;
 
-      if (classRulesContent) {
-        classRulesContent.textContent = content;
+    if (classRulesContent) {
+      classRulesContent.textContent = content;
+    }
+
+    if (paymeSection) {
+      const links = Array.isArray(snap.exists() && snap.data().links) ? snap.data().links : [];
+      paymeSection.classList.toggle("hidden", links.length === 0);
+
+      if (paymeLinksEl) {
+        paymeLinksEl.innerHTML = "";
+        links.forEach((item) => {
+          if (!item.url) return;
+          const a = document.createElement("a");
+          a.href = item.url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = item.label || item.url;
+          a.style.display = "block";
+          paymeLinksEl.appendChild(a);
+        });
       }
+    }
 
-      // PayMe section
-      if (paymeSection) {
-        const links = Array.isArray(snap.exists() && snap.data().links) ? snap.data().links : [];
-        paymeSection.classList.toggle("hidden", links.length === 0);
+    if (classRulesUpdatedAt) {
+      if (!updatedAt) {
+        classRulesUpdatedAt.textContent = "";
+        classRulesUpdatedAt.classList.add("hidden");
+      } else {
+        const timeValue = typeof updatedAt === "number"
+          ? updatedAt
+          : (typeof updatedAt?.toMillis === "function" ? updatedAt.toMillis() : null);
 
-        if (paymeLinksEl) {
-          paymeLinksEl.innerHTML = "";
-          links.forEach((item) => {
-            if (!item.url) return;
-            const a = document.createElement("a");
-            a.href = item.url;
-            a.target = "_blank";
-            a.rel = "noopener noreferrer";
-            a.textContent = item.label || item.url;
-            a.style.display = "block";
-            paymeLinksEl.appendChild(a);
-          });
-        }
-      }
-
-      if (classRulesUpdatedAt) {
-        if (!updatedAt) {
+        if (!timeValue) {
           classRulesUpdatedAt.textContent = "";
           classRulesUpdatedAt.classList.add("hidden");
         } else {
-          const timeValue = typeof updatedAt === "number"
-            ? updatedAt
-            : (typeof updatedAt?.toMillis === "function" ? updatedAt.toMillis() : null);
-
-          if (!timeValue) {
-            classRulesUpdatedAt.textContent = "";
-            classRulesUpdatedAt.classList.add("hidden");
-          } else {
-            const text = new Date(timeValue).toLocaleString("zh-HK", { hour12: false });
-            classRulesUpdatedAt.textContent = `最後更新時間：${text}`;
-            classRulesUpdatedAt.classList.remove("hidden");
-          }
+          const text = new Date(timeValue).toLocaleString("zh-HK", { hour12: false });
+          classRulesUpdatedAt.textContent = `最後更新時間：${text}`;
+          classRulesUpdatedAt.classList.remove("hidden");
         }
       }
-    }, (error) => {
-      console.error("讀取課堂資訊失敗", error);
-    });
+    }
   } catch (error) {
-    console.error("設置課堂資訊監聽失敗", error);
+    console.error("讀取課堂資訊失敗", error);
+  }
+}
+
+async function loadClasses() {
+  try {
+    const snapshot = await getDocs(collection(db, "classes"));
+    classes = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+    render();
+  } catch (error) {
+    console.error("讀取班期失敗", error);
+    showToast("讀取班期失敗，請稍後再試或聯絡老師。");
   }
 }
 
@@ -748,8 +753,7 @@ async function verifyStatusPinAndReveal() {
   statusPinGate.classList.add("hidden");
   paymentMethodInput.value = active.seat.paymentMethod || "";
   paymentDateInput.value = active.seat.paymentDate || "";
-  
-  // 讀取之前填入的聯絡方法
+
   try {
     statusContactInput.value = await getStoredPrivateContact(
       activeStatusClassId,
@@ -761,7 +765,7 @@ async function verifyStatusPinAndReveal() {
     console.error("讀取聯絡資料失敗", error);
     statusContactInput.value = "";
   }
-  
+
   paymentMethodWrap.classList.remove("hidden");
   statusContactWrap.classList.remove("hidden");
   cancelBookingBtn.classList.remove("hidden");
@@ -824,7 +828,6 @@ async function updatePaymentMethod(classId, seatIndex, confirmPin, paymentMethod
 
   upsertPrivateContact(classId, seatIndex, studentName, confirmPin, contactMethod)
     .catch((error) => console.error("寫入聯絡資料失敗", error));
-
 }
 
 async function cancelEntry(classId, type, index, confirmPin) {
@@ -911,7 +914,6 @@ async function cancelEntry(classId, type, index, confirmPin) {
   });
 
   if (type === "seat") {
-    // Migrate contact info from waitlist key to seat key for promoted student
     if (promotedName && promotedSeatIndex >= 0 && promotedPin) {
       try {
         const waitlistDocId = buildPrivateContactDocId(classId, "waitlist", promotedPin);
@@ -990,6 +992,7 @@ nameForm.addEventListener("submit", async (event) => {
       showToast(`班期已滿，已加入等候名單（第 ${result.waitlistPosition} 位）。`);
     }
     nameDialog.close();
+    await loadClasses();
   } catch (error) {
     showToast(error.message || "報名失敗");
   }
@@ -1031,6 +1034,7 @@ statusForm.addEventListener("submit", async (event) => {
       contactMethod,
     );
     statusDialog.close();
+    await loadClasses();
   } catch (error) {
     showToast(error.message || "更新失敗");
   }
@@ -1058,12 +1062,14 @@ cancelBookingBtn.addEventListener("click", async () => {
   try {
     await cancelEntry(activeStatusClassId, activeStatusType, activeStatusIndex, confirmPin);
     statusDialog.close();
+    await loadClasses();
   } catch (error) {
     showToast(error.message || "取消失敗");
   }
 });
 
 loadClassRules();
+loadClasses();
 searchDateInput?.addEventListener("input", render);
 searchDateInput?.addEventListener("change", render);
 clearSearchDateBtn?.addEventListener("click", () => {
@@ -1072,15 +1078,3 @@ clearSearchDateBtn?.addEventListener("click", () => {
   }
   render();
 });
-
-onSnapshot(
-  collection(db, "classes"),
-  (snapshot) => {
-    classes = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-    render();
-  },
-  (error) => {
-    console.error("讀取班期失敗", error);
-    showToast("讀取班期失敗，請稍後再試或聯絡老師。");
-  },
-);
