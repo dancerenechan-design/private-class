@@ -8,8 +8,8 @@ import {
   updateDoc,
   addDoc,
   getDoc,
+  getDocs,
   setDoc,
-  onSnapshot,
   runTransaction,
 } from "./firebase.js";
 
@@ -264,7 +264,6 @@ editClassForm.addEventListener("submit", async (event) => {
     updatedAt: Date.now(),
   };
 
-  // 調整 seats 陣列長度以配合新上限，並從等候名單補位
   const currentSeats = Array.isArray(currentData.seats) ? [...currentData.seats] : Array(currentCapacity).fill(null);
   let resizedSeats = [...currentSeats.filter(Boolean), ...Array(newCapacity).fill(null)].slice(0, newCapacity);
   const waitlist = Array.isArray(currentData.waitlist) ? [...currentData.waitlist].filter(Boolean) : [];
@@ -314,6 +313,7 @@ editClassForm.addEventListener("submit", async (event) => {
       promoted: promoted.map((p) => p.name),
     });
     editClassDialog.close();
+    await loadClasses();
   } catch (e) {
     alert(e.message || "儲存失敗");
   }
@@ -329,6 +329,7 @@ async function removeClass(id) {
 
   await deleteDoc(doc(db, "classes", id));
   await logOperation("admin_delete_class", { classId: id });
+  await loadClasses();
 }
 
 async function clearSeat(classId, index) {
@@ -358,7 +359,6 @@ async function clearSeat(classId, index) {
     removedName = seats[index]?.name || "";
     seats[index] = null;
 
-    // Compact seats and promote from waitlist if any
     const compacted = [...seats.filter(Boolean), ...Array(capacity).fill(null)].slice(0, capacity);
     if (waitlist.length > 0) {
       const next = waitlist.shift();
@@ -385,7 +385,6 @@ async function clearSeat(classId, index) {
     });
   });
 
-  // Migrate contact info from waitlist key to seat key for promoted student
   if (promotedName && promotedSeatIndex >= 0 && promotedPin) {
     try {
       const waitlistDocId = buildPrivateContactDocId(classId, "waitlist", promotedPin);
@@ -411,6 +410,7 @@ async function clearSeat(classId, index) {
     classHeader,
     levels: classLevels,
   });
+  await loadClasses();
 }
 
 function renderClassCard(item) {
@@ -563,6 +563,16 @@ function renderClasses() {
   list.forEach((item) => classList.appendChild(renderClassCard(item)));
 }
 
+async function loadClasses() {
+  try {
+    const snapshot = await getDocs(collection(db, "classes"));
+    classCache = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+    renderClasses();
+  } catch (error) {
+    console.error("讀取班期失敗", error);
+  }
+}
+
 searchDateInput.addEventListener("change", renderClasses);
 clearSearchBtn.addEventListener("click", () => {
   searchDateInput.value = "";
@@ -581,11 +591,7 @@ onAuthStateChanged(auth, (user) => {
     return;
   }
 
-  onSnapshot(collection(db, "classes"), (snapshot) => {
-    classCache = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-    privateContactCache.clear();
-    renderClasses();
-  });
+  loadClasses();
 });
 
 populateTimeOptions(editStartHour, editStartMinute);
